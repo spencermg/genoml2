@@ -57,6 +57,10 @@ If you are using GenoML for your own work, please cite the following papers:
 - Makarious, M. B., Leonard, H. L., Vitale, D., Iwaki, H., Sargent, L., Dadu, A., ... & Nalls, M. A. (2022). Multi-Modality Machine Learning Predicting Parkinson’s Disease. NPJ Parkinson's Disease.
 
 ### Installing + Downloading Example Data 
+- Within your conda environment, ensure necessary conda packages are installed first
+
+`conda install -c conda-forge numba llvmlite -y`
+
 - Install this repository directly from GitHub (from source; master branch)
 
 `git clone https://github.com/GenoML/genoml2.git`
@@ -73,6 +77,7 @@ OR
 - 19-MAY-2026: We have added outer cross-validation functionality across all modules allowing the user to create an n-fold split of their data upfront to be used turing the tuning and testing steps. We also refined the continuous prediction module, particularly with the output plots, and the multiclass prediction module, which now uses the same models that are used for binary prediction without a OvR wrapper needed. We additionally now include Pearson's Correlation and OLS as filtering steps during munging. As always, we squashed a few bugs along the way. `README` updated to reflect these changes.
 - 16-JUN-2025: Addition of multiclass prediction functionality using the same base models that are used for the discrete module. We have additionally restructured the munging functionality to allow users to process training and testing data all at once to ensure they are munged under the same conditions, as well as including multiple GWAS summary stats files for SNP filtering. We also upgraded from plink1.9 to plink2 for genomic data processing. Finally, we have added a log file in the output directory to facilitate full reproducbility of results. `README` updated to reflect these changes.
 - 8-OCT-2024: Big changes to output file structure, so now output files go in subdirectories named for each step, and prefixes are not required. `README` updated to reflect these changes.
+- 10-NOV-2026: Parallelized several functions across each of the modules, as well as other speedups. Added a `--harmonize_dir` flag to `harmonize`, and `--harmonize_dir` and `--test_dir` flags to `test_harmonize` so multiple datasets can be harmonized and tested in parallel from the same trained model without overwriting outputs. `missing_cols.txt` is now saved to the harmonization directory (`Harmonize/` by default) instead of the `Munge` directory. `test_harmonize` is now also supported for the `discrete` and `multiclass` modules. `README` updated to reflect these changes.
 
 
 ### Table of Contents 
@@ -82,6 +87,7 @@ OR
 #### [2. Training with GenoML](#2)
 #### [3. Tuning with GenoML](#3)
 #### [4. Testing/Validating with GenoML](#4)
+#### [4b. Testing/Validating harmonized data with GenoML](#4b)
 #### [5. Full pipeline example](#5)
 #### [6. Experimental Features](#6)
 
@@ -132,13 +138,13 @@ pip install .
 
 Munging with GenoML will, at minimum, do the following: 
 - Prune your genotypes using PLINK v2 (if `--geno` flag is used)
-- Impute per column using median (default) or mean (if indicated with the `--impute` flag)
+- Impute per column using median (default) or mean (if indicated with the `--impute_type` flag)
 - Z-scaling of features and removing columns with a std dev = 0 
 
 **Required** arguments for GenoML munging are `--prefix` and `--pheno` 
 - `data` : Are the data `continuous`, `discrete`, or `multiclass`?
 - `method`: Do you want to use `supervised` or `unsupervised` machine learning? *(`unsupervised` currently under development)*
-- `mode`:  would you like to `munge`, `harmonize`, `train`, `tune`, or `test` your model? Here, you will use `munge`.
+- `mode`: Would you like to `munge`, `harmonize`, `train`, `tune`, `test`, or `test_harmonize` your model? Here, you will use `munge`.
 - `--prefix` : Where would you like your outputs to be saved?
 - `--pheno` : Where is your phenotype file? This file only has 2 columns, ID in one, and PHENO in the other (0 for controls and 1 for cases when using the `discrete` module, 0, ..., *n-1* when using the `multiclass` module for *n* distinct phenotypes, or numeric values when using the `continuous` module).
 
@@ -217,7 +223,7 @@ genoml discrete supervised munge \
 --pheno examples/discrete/training_pheno.csv
 ```
 
-You can choose to impute on `mean` or `median` by modifying the `--impute` flag, like so *(default is median)*:
+You can choose to impute on `mean` or `median` by modifying the `--impute_type` flag, like so *(default is median)*:
 ```shell
 # Running GenoML munging on discrete data using PLINK genotype binary files and a phenotype file and specifying impute
 
@@ -225,7 +231,7 @@ genoml discrete supervised munge \
 --prefix outputs \
 --geno examples/discrete/training \
 --pheno examples/discrete/training_pheno.csv \
---impute mean
+--impute_type mean
 ```
 
 Well, what if you had GWAS summary statistics handy, and would like to just use the same SNPs outlined in that file? You can do so by running the following:
@@ -290,7 +296,7 @@ genoml discrete supervised munge \
 ```
 The `--n_trees` flag uses extraTrees ([classifier](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.ExtraTreesClassifier.html) for discrete data; [regressor](https://scikit-learn.org/stable/modules/generated/sklearn.ensemble.ExtraTreesRegressor.html) for continuous data) to output an `*.approx_feature_importance.txt` file with the features most contributing to your model at the top. 
 
-If you would like to use a linear regression-based method, you can use the `--ols_threshold` flag to specify the p-value for the relationship between each individual feature and the dependent variable, above which features will be dropped, as such:
+If you would like to use a linear regression-based method, you can use the `--assoc_threshold` flag to specify the p-value for the relationship between each individual feature and the dependent variable, above which features will be dropped, as such:
 ```shell
 # Running GenoML munging on discrete data using PLINK genotype binary files, a phenotype file, and running OLS for feature selection 
 
@@ -299,7 +305,7 @@ genoml discrete supervised munge \
 --geno examples/discrete/training \
 --pheno examples/discrete/training_pheno.csv \
 --addit examples/discrete/training_addit.csv \
---ols_threshold 0.05
+--assoc_threshold 0.05
 ```
 
 If you suspect collinear variables, and think this will be a problem for training the model moving forward, you have two options. One option is to use [variance inflation factor](https://www.investopedia.com/terms/v/variance-inflation-factor.asp) (VIF) filtering, using the `--vif` flag to specify the VIF threshold you would like to use (5 is recommended) and the `--vif_iter` flag to specify the number of iterations you'd like to run (if you have or anticipate many collinear variables, it's a good idea to increase the iterations): 
@@ -379,7 +385,7 @@ GenoML allows you to munge your testing data separately from your training data 
 **Required** arguments for GenoML harmonizing are the following: 
 - `data`: Are the data `continuous`, `discrete`, or `multiclass`?
 - `method`: Do you want to use `supervised` or `unsupervised` machine learning? *(`unsupervised` currently under development)*
-- `mode`:  would you like to `munge`, `harmonize`, `train`, `tune`, or `test` your model? Here, you will use `harmonize`.
+- `mode`: Would you like to `munge`, `harmonize`, `train`, `tune`, `test`, or `test_harmonize` your model? Here, you will use `harmonize`.
 - `--prefix` : Where would you like your outputs to be saved?
 - `--pheno` : Where is your phenotype file? This file only has 2 columns: ID in one, and PHENO in the other (0 for controls and 1 for cases when using the `discrete` module, 0, ..., *n-1* when using the `multiclass` module for *n* distinct phenotypes, or numeric values when using the `continuous` module).
 
@@ -412,7 +418,7 @@ genoml discrete supervised harmonize \
 --confounders examples/discrete/validation_addit_confounder_example.csv
 ```
 
-Machine learning models require that your datasets include all of the features that were used to train the model. Because of this, we (and we cannot emphasize this enough) STRONGLY recommend that your harmonization dataset include every feature used in the model. However, if for some reason this is not possible and you would like to test a pre-trained model on your data anyways, we provide the option of adding the entire set of missing features to your harmonization dataset. This will take the average value from the training dataset for each feature (as determined from the `--impute` flag used during munging) and use that same value for each of your samples. You may do so using the `--force_impute` flag as follows:
+Machine learning models require that your datasets include all of the features that were used to train the model. Because of this, we (and we cannot emphasize this enough) STRONGLY recommend that your harmonization dataset include every feature used in the model. However, if for some reason this is not possible and you would like to test a pre-trained model on your data anyways, we provide the option of adding the entire set of missing features to your harmonization dataset. This will take the average value from the training dataset for each feature (as determined from the `--impute_type` flag used during munging) and use that same value for each of your samples. You may do so using the `--force_impute` flag as follows:
 ```shell
 # Running GenoML harmonization on discrete data using PLINK genotype binary files and a phenotype file, while imputing any missing columns (ie, if an addit file was used during training and is not present for the harmonization samples).
 
@@ -423,6 +429,18 @@ genoml discrete supervised harmonize \
 --force_impute
 ```
 
+By default, harmonized data are saved to `Harmonize/test_dataset.h5` inside your `--prefix` directory. If `--force_impute` adds any missing features, the list of those features and the values used is saved next to it in `Harmonize/missing_cols.txt`. Because every run writes to the same place, harmonizing a second dataset using the same model would overwrite the first. To keep datasets separate, or to harmonize several datasets in parallel, use `--harmonize_dir` to choose where each dataset's outputs are saved:
+```shell
+# Running GenoML harmonization on discrete data, saving the harmonized data to a custom directory
+
+genoml discrete supervised harmonize \
+--prefix outputs \
+--geno examples/discrete/validation \
+--pheno examples/discrete/validation_pheno.csv \
+--harmonize_dir outputs_validation_1/Harmonize
+```
+> *Note:* `--prefix` should still point to the directory containing your trained model. It is only read from, never modified, during harmonization, so any number of harmonization runs can use it simultaneously. `--harmonize_dir` is created if it does not already exist.
+
 <a id="2"></a>
 ## 2. Training with GenoML
 Training with GenoML competes a number of different algorithms and outputs the best algorithm based on a specific metric that can be tweaked using the `--metric_max` flag *(default is AUC for `discrete` and `multiclass` data, and Explained Variance for `continuous` data)*.
@@ -430,7 +448,7 @@ Training with GenoML competes a number of different algorithms and outputs the b
 **Required** arguments for GenoML training are the following: 
 - Are the data `continuous`, `discrete`, or `multiclass`?
 - `method`: Do you want to use `supervised` or `unsupervised` machine learning? *(unsupervised currently under development)*
-- `mode`:  would you like to `munge`, `harmonize`, `train`, `tune`, or `test` your model? Here, you will use `train`.
+- `mode`: Would you like to `munge`, `harmonize`, `train`, `tune`, `test`, or `test_harmonize` your model? Here, you will use `train`.
 - `--prefix` : Where would you like your outputs to be saved?
 
 The most basic command to train your model looks like the following: 
@@ -475,7 +493,7 @@ Tuning with GenoML applies fine-tuning with cross-validation using the trained m
 **Required** arguments for GenoML training are the following: 
 - `data`: Are the data `continuous`, `discrete`, or `multiclass`?
 - `method`: Do you want to use `supervised` or `unsupervised` machine learning? *(`unsupervised` currently under development)*
-- `mode`:  would you like to `munge`, `harmonize`, `train`, `tune`, or `test` your model? Here, you will use `tune`.
+- `mode`: Would you like to `munge`, `harmonize`, `train`, `tune`, `test`, or `test_harmonize` your model? Here, you will use `tune`.
 - `--prefix` : Where would you like your outputs to be saved?
 
 The most basic command to tune your model looks like the following: 
@@ -510,10 +528,10 @@ genoml discrete supervised tune \
 ## 4. Testing/Validation with GenoML
 Testing/validation with GenoML applies your fully-tuned model on a new dataset to evaluate how well its performance generalizes beyond data it was trained on.
 
-**Required** arguments for GenoML training are the following: 
+**Required** arguments for GenoML testing are the following: 
 - `data`: Are the data `continuous`, `discrete`, or `multiclass`?
 - `method`: Do you want to use `supervised` or `unsupervised` machine learning? *(`unsupervised` currently under development)*
-- `mode`:  would you like to `munge`, `harmonize`, `train`, `tune`, or `test` your model? Here, you will use `test`.
+- `mode`: Would you like to `munge`, `harmonize`, `train`, `tune`, `test`, or `test_harmonize` your model? Here, you will use `test`.
 - `--prefix` : Where would you like your outputs to be saved?
 
 ```shell
@@ -522,6 +540,37 @@ Testing/validation with GenoML applies your fully-tuned model on a new dataset t
 genoml discrete supervised test \
 --prefix outputs
 ```
+
+<a id="4b"></a>
+## 4b. Testing/Validating your harmonized data with GenoML
+Testing/validating on GenoML-harmonized data works the same as on Munged data, but uses the `test_harmonize` flag instead to indicate that this will be performed on the data in the `Harmonize` directory instead.
+
+**Required** arguments for GenoML testing are the following: 
+- `data`: Are the data `continuous`, `discrete`, or `multiclass`?
+- `method`: Do you want to use `supervised` or `unsupervised` machine learning? *(`unsupervised` currently under development)*
+- `mode`: Would you like to `munge`, `harmonize`, `train`, `tune`, `test`, or `test_harmonize` your model? Here, you will use `test_harmonize`.
+- `--prefix` : Where would you like your outputs to be saved?
+
+```shell
+# Running GenoML test_harmonize
+
+genoml discrete supervised test_harmonize \
+--prefix outputs
+```
+
+By default, `test_harmonize` reads the harmonized data from `Harmonize/` and writes its results to `Test/` within your `--prefix` directory. If you harmonized with a custom `--harmonize_dir`, use the same flag here so GenoML knows where to find those data. You can also use `--test_dir` to choose where the results are saved, which keeps results separate when testing several datasets from the same model:
+- `--harmonize_dir`: *(optional)* Directory containing the harmonized data to test on *(default is `<prefix>/Harmonize`)*
+- `--test_dir`: *(optional)* Directory where the testing results are saved *(default is `<prefix>/Test`)*
+
+```shell
+# Running GenoML test_harmonize on data harmonized into a custom directory, saving results to a custom directory
+
+genoml discrete supervised test_harmonize \
+--prefix outputs \
+--harmonize_dir outputs_validation_1/Harmonize \
+--test_dir outputs_validation_1/Test
+```
+> *Note:* The `--test_dir` flag is only available for `test_harmonize`.
 
 <a id="5"></a>
 ## 5. Full pipeline example
@@ -538,7 +587,7 @@ genoml discrete supervised munge \
 --geno_test examples/discrete/validation \
 --addit_test examples/discrete/validation_addit.csv \
 --r2_cutoff 0.3 \
---impute mean \
+--impute_type mean \
 --vif 10 \
 --vif_iter 1 \
 --gwas examples/discrete/example_GWAS.csv \

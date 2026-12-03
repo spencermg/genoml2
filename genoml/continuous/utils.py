@@ -20,7 +20,7 @@ import seaborn as sns
 import statsmodels.formula.api as sm
 from itertools import repeat
 from genoml import utils
-from scipy.stats import pearsonr
+from scipy.stats import linregress, pearsonr
 from sklearn import metrics
 from sklearn.metrics import mean_squared_error
 
@@ -208,9 +208,17 @@ def additional_sumstats(algorithm_name, y_test, x_test, algorithm, prefix, is_us
 
 
 def _additional_sumstats(algorithm_name, y_test, y_pred, prefix):
+    bias, slope, intercept = calibration_metrics(y_test, y_pred)
     log_table = pd.DataFrame(
-        data=[[algorithm_name] + list(_calculate_accuracy_scores(y_test, y_pred))], 
-        columns=["Algorithm", "Explained Variance", "Root Mean Squared Error", "Median Absolute Error", "Pearson's R"],
+        data=[
+            [algorithm_name] + 
+            list(_calculate_accuracy_scores(y_test, y_pred)) + 
+            [bias, slope, intercept]
+        ], 
+        columns=[
+            "Algorithm", "Explained Variance", "Root Mean Squared Error", "Median Absolute Error", 
+            "Pearson's R", "Bias (pred - true)", "Slope (pred ~ true)", "Intercept (pred ~ true)",
+        ],
     )
     log_outfile = prefix.joinpath(f"performance_metrics.tsv")
     log_table.to_csv(log_outfile, index=False, sep="\t")
@@ -231,6 +239,33 @@ def calculate_accuracy_scores(x, y, algorithm):
 
     y_pred = algorithm.predict(x)
     return _calculate_accuracy_scores(y, y_pred)
+
+
+def calibration_metrics(y_true, y_pred):
+    """
+    Calculate the bias, slope, and intercept of predicted vs. reported values.
+
+    Args:
+        y_true (array-like): Reported output values.
+        y_pred (array-like): Predicted output values.
+
+    :return: bias *(float)*: \n
+        Mean of (predicted - reported).
+    :return: slope *(float)*: \n
+        Slope from regressing predicted on reported values.
+    :return: intercept *(float)*: \n
+        Intercept from regressing predicted on reported values.
+    """
+
+    y_true = np.asarray(y_true, dtype=float).ravel()
+    y_pred = np.asarray(y_pred, dtype=float).ravel()
+    bias = float(np.mean(y_pred - y_true))
+    try:
+        fit = linregress(y_true, y_pred)
+        slope, intercept = float(fit.slope), float(fit.intercept)
+    except ValueError:
+        slope, intercept = np.nan, np.nan
+    return bias, slope, intercept
 
 
 def _calculate_accuracy_scores(y, y_pred):
